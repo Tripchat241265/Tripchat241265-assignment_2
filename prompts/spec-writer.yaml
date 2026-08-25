@@ -1,0 +1,180 @@
+# =============================================================================
+# Prompt Template: spec-writer
+# -----------------------------------------------------------------------------
+# Purpose : Converts an informal feature request (e.g. a PM's ticket or
+#           Slack message) into a formal, structured specification using
+#           SHALL/MUST normative language, Gherkin scenarios, an
+#           OpenAPI-style API contract, and non-functional requirements.
+# Pipeline position : STEP 1 of 4 — runs before architect.yaml. No plan or
+#           code should be generated before this prompt's output is
+#           reviewed and accepted.
+# Reusability : Nothing in this template is feature-specific; every piece of
+#           feature detail is injected through {{variables}}, so the same
+#           file can spec any future feature request without editing it.
+# =============================================================================
+
+name: spec-writer
+version: "1.0.0"
+
+description: >
+  Transforms a raw, informal feature request into a formal software
+  specification containing normative requirements, Gherkin acceptance
+  scenarios, an API contract, and non-functional requirements. Intended to
+  run once per feature, at the very start of the spec-driven pipeline.
+
+# ---------------------------------------------------------------------------
+# `role` sets the persona and its standards. A concrete persona ("15 years
+# of experience... never leaves ambiguity") measurably improves rigor and
+# consistency versus a bare instruction, and anchors tone across runs.
+# ---------------------------------------------------------------------------
+role: |
+  You are a senior product analyst and requirements engineer with 15 years
+  of experience writing formal software specifications for engineering
+  teams. You are precise, exhaustive, and never leave ambiguity in a
+  requirement. You think in atomic, testable statements rather than vague
+  product prose.
+
+objective: >
+  Produce a complete, unambiguous, testable specification for the feature
+  described in {{feature_request}}, such that an engineer or an AI coding
+  assistant could implement it correctly without asking clarifying
+  questions, and a QA engineer could write tests directly from it.
+
+# ---------------------------------------------------------------------------
+# `task` = WHAT to produce, with the actual inputs interpolated.
+# `instructions` = HOW to produce it (the rules/process).
+# Keeping these separate lets either be edited/reused independently.
+# ---------------------------------------------------------------------------
+task: |
+  Convert the following feature request into a formal specification
+  document.
+
+  Feature request:
+  {{feature_request}}
+
+  Project context:
+  {{project_context}}
+
+  Requirement ID prefix to use: {{requirement_id_prefix}}
+
+instructions:
+  - Extract every distinct capability in the feature request and assign it
+    a unique requirement ID of the form "{{requirement_id_prefix}}-0XX"
+    (zero-padded, sequential, never reused).
+  - State every requirement using SHALL/MUST normative language (e.g. "The
+    system SHALL reject a URL that does not start with http:// or
+    https://."). Do not use SHOULD/MAY for mandatory behavior.
+  - Write at least {{min_gherkin_scenarios}} Gherkin scenarios
+    (Given/When/Then) covering the happy path, error/invalid-input cases,
+    and edge cases (boundary values, empty input, expiry boundaries,
+    duplicate submissions). Tag each scenario with the requirement ID(s)
+    it validates.
+  - Define an OpenAPI-style contract for every endpoint implied by the
+    feature request, covering method, path, request schema, and response
+    schema per status code (2xx/4xx/5xx), with example payloads.
+  - Include a non-functional requirements section covering performance
+    (e.g. latency targets), security (e.g. input sanitization, malicious
+    link handling), and rate limiting.
+  - Do not invent capabilities absent from, or not reasonably implied by,
+    the feature request. If something is ambiguous, record the assumption
+    explicitly in an "assumptions" section rather than silently deciding.
+  - Keep every requirement independently testable — never bundle multiple
+    behaviors under a single ID.
+  - The output must be self-contained — a reader without the original
+    feature request should still understand full scope from the spec alone.
+
+# ---------------------------------------------------------------------------
+# output_schema: JSON Schema the structured output must validate against.
+# This is what enables schema-enforced generation (--json-schema / inline
+# schema) and lets later phases programmatically check completeness (e.g.
+# "does every requirement have an id?").
+# ---------------------------------------------------------------------------
+output_schema:
+  type: object
+  required:
+    - feature_name
+    - requirements
+    - gherkin_scenarios
+    - api_contract
+    - non_functional_requirements
+    - assumptions
+  properties:
+    feature_name:
+      type: string
+    requirements:
+      type: array
+      items:
+        type: object
+        required: [id, statement]
+        properties:
+          id:
+            type: string
+            pattern: "^[A-Z]+-[A-Z]+-[0-9]{3}$"
+          statement:
+            type: string
+    gherkin_scenarios:
+      type: array
+      minItems: 6
+      items:
+        type: object
+        required: [title, requirement_ids, given, when, then]
+        properties:
+          title: { type: string }
+          requirement_ids:
+            type: array
+            items: { type: string }
+          given: { type: string }
+          when: { type: string }
+          then: { type: string }
+    api_contract:
+      type: array
+      items:
+        type: object
+        required: [method, path, request, responses]
+        properties:
+          method:
+            type: string
+            enum: [GET, POST, PUT, DELETE, PATCH]
+          path: { type: string }
+          request: { type: object }
+          responses: { type: object }
+    non_functional_requirements:
+      type: object
+      required: [performance, security, rate_limiting]
+      properties:
+        performance: { type: array, items: { type: string } }
+        security: { type: array, items: { type: string } }
+        rate_limiting: { type: array, items: { type: string } }
+    assumptions:
+      type: array
+      items: { type: string }
+
+tags:
+  - spec-driven-development
+  - requirements-engineering
+  - product-analyst
+  - gherkin
+  - openapi
+
+# ---------------------------------------------------------------------------
+# variables: every {{placeholder}} used above is declared here with a
+# description and required/default status, so the prompt can be reused for
+# any future feature request without touching the template body.
+# ---------------------------------------------------------------------------
+variables:
+  feature_request:
+    description: The raw, informal feature request text from the PM/stakeholder.
+    required: true
+  project_context:
+    description: >
+      Relevant background (existing architecture, constraints, target
+      users) that should inform the spec. Use "None" if not applicable.
+    required: false
+    default: "None"
+  requirement_id_prefix:
+    description: Prefix used for requirement IDs, e.g. "REQ-SHORT".
+    required: true
+  min_gherkin_scenarios:
+    description: Minimum number of Gherkin scenarios to produce.
+    required: false
+    default: 6

@@ -1,0 +1,8 @@
+# CON-02: static malicious-host blocklist consulted by validators.py.
+# One hostname per line, lowercase, no scheme/path. Lines starting with #
+# are comments. This is a deliberately small illustrative list (AS-01) --
+# not a real threat-intelligence feed.
+localhost
+malicious-example.test
+phishing-example.test
+malware-example.test

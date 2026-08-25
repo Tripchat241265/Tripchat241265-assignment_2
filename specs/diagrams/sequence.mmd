@@ -1,0 +1,45 @@
+%% Sequence Diagram: URL Shortening Flow (POST /api/urls)
+%% Traces the create-short-URL path through every validation gate defined
+%% in specs/url-shortener.yaml, ending in either a rejection or a 201.
+sequenceDiagram
+    autonumber
+    actor Client
+    participant API as FastAPI Service
+    participant Validator
+    participant Blocklist as Malicious Host Blocklist
+    participant DB as SQLite Database
+
+    Client->>API: POST /api/urls (original_url, expires_at)
+    API->>Validator: validate original_url format and length
+
+    alt original_url invalid or too long
+        Validator-->>API: validation failed
+        API-->>Client: 400 VALIDATION_ERROR
+    else original_url well-formed
+        API->>Validator: validate expires_at is strictly future, if provided
+        alt expires_at present and not strictly future
+            Validator-->>API: validation failed
+            API-->>Client: 400 VALIDATION_ERROR
+        else expires_at valid or omitted
+            API->>Blocklist: check host against blocklist and private IP ranges
+            alt host is malicious, private, loopback, or link-local
+                Blocklist-->>API: rejected
+                API-->>Client: 400 MALICIOUS_URL_REJECTED
+            else host is safe
+                API->>DB: look up active mapping for normalized original_url
+                alt active mapping already exists
+                    DB-->>API: existing short_code found
+                    API-->>Client: 409 DUPLICATE_URL (existing_short_code)
+                else no active mapping exists
+                    loop until short_code is unique
+                        API->>API: generate short_code via CSPRNG
+                        API->>DB: check short_code uniqueness
+                        DB-->>API: uniqueness result
+                    end
+                    API->>DB: persist new record (short_code, original_url, expires_at, created_at)
+                    DB-->>API: record saved
+                    API-->>Client: 201 Created (short_code, short_url, original_url, expires_at, created_at)
+                end
+            end
+        end
+    end

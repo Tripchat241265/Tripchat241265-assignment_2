@@ -1,0 +1,31 @@
+%% Entity Relationship Diagram: URL Shortener Data Model
+%% SHORT_URL is the core persisted entity (analytics fields live on the
+%% record itself per assumption AS-03 - no separate access-log table).
+%% RATE_LIMIT_BUCKET supports REQ-SHORT-025/026; its short_code_id is
+%% nullable because creation-scope buckets are keyed by client_ip alone,
+%% while redirect-scope buckets are also scoped to one SHORT_URL.
+erDiagram
+    SHORT_URL ||--o{ RATE_LIMIT_BUCKET : "is redirect-rate-limited by"
+
+    SHORT_URL {
+        string id PK
+        string short_code UK "6-8 alphanumeric chars, REQ-SHORT-002/003"
+        string original_url "http/https, max 2048 chars, REQ-SHORT-014/015"
+        string normalized_url "duplicate-detection key, VR-04"
+        string status "active, expired, or deleted"
+        datetime expires_at "nullable, REQ-SHORT-011/012/013"
+        int click_count "REQ-SHORT-007"
+        datetime last_accessed_at "nullable, REQ-SHORT-008"
+        string last_referrer "nullable, REQ-SHORT-009"
+        datetime created_at
+        datetime deleted_at "nullable, set on DELETE, REQ-SHORT-018"
+    }
+
+    RATE_LIMIT_BUCKET {
+        string id PK
+        string client_ip "rate-limit key, REQ-SHORT-025/026"
+        string scope "create or redirect"
+        string short_code_id FK "nullable, set only for redirect scope"
+        datetime window_start
+        int request_count
+    }

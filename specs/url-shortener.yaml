@@ -1,0 +1,746 @@
+# =============================================================================
+# Specification: URL Shortener Service
+# -----------------------------------------------------------------------------
+# Generated using prompts/spec-writer.yaml (role: product analyst).
+# Variables supplied to that prompt for this run are recorded in
+# spec_metadata below, so this generation is reproducible.
+# =============================================================================
+
+spec_metadata:
+  feature_name: URL Shortener Service
+  spec_version: "1.0.0"
+  generated_by: "prompts/spec-writer.yaml v1.0.0"
+  requirement_id_prefix: REQ-SHORT
+  # --- inputs passed to spec-writer.yaml's {{variables}} for this run ---
+  input_feature_request: |
+    Build a URL Shortener Service with the following requirements (from PM):
+    - Core: Shorten long URLs into unique short codes (e.g., abc123)
+    - Redirect: Visiting the short URL redirects to the original
+    - Analytics: Track click count, last accessed timestamp, referrer
+    - Expiry: URLs can have optional expiration dates
+    - Validation: Reject invalid URLs, duplicates, and malicious links
+    - API: RESTful API with proper error responses
+  input_project_context: >
+    Week 2 "Spec-Driven Feature Factory" assignment. Target implementation
+    stack is Python 3 + FastAPI + SQLAlchemy + SQLite (see CLAUDE.md).
+    Greenfield service, no existing codebase to integrate with, no
+    authentication system in scope.
+  input_min_gherkin_scenarios: 6
+
+feature_name: URL Shortener Service
+
+# ---------------------------------------------------------------------------
+# Functional and cross-cutting requirements. Every requirement is atomic,
+# independently testable, stated with SHALL/MUST normative language, and
+# carries its own acceptance criteria for traceability into tests (Part 4).
+# `category` groups requirements for readability without splitting the ID
+# space — IDs remain sequential and unique across all categories.
+# ---------------------------------------------------------------------------
+requirements:
+  - id: REQ-SHORT-001
+    category: core
+    statement: >
+      The system SHALL generate a unique short code for any valid,
+      non-duplicate URL submitted for shortening.
+    acceptance_criteria: >
+      Given a valid, not-yet-shortened URL, submitting it returns HTTP 201
+      with a short code that did not previously exist in the system.
+
+  - id: REQ-SHORT-002
+    category: core
+    statement: >
+      Each generated short code SHALL consist of 6 to 8 characters drawn
+      only from the alphanumeric set [A-Za-z0-9].
+    acceptance_criteria: >
+      Every short code returned by the create endpoint matches the regex
+      ^[A-Za-z0-9]{6,8}$.
+
+  - id: REQ-SHORT-003
+    category: core
+    statement: >
+      The system SHALL guarantee short code uniqueness; if a randomly
+      generated code already exists, the system SHALL regenerate a new code
+      before persisting the record.
+    acceptance_criteria: >
+      No two URL records in the data store ever share the same short_code
+      value, including across expired and deleted records.
+
+  - id: REQ-SHORT-004
+    category: redirect
+    statement: >
+      The system SHALL redirect an HTTP GET request for an existing,
+      active, non-expired short code to its associated original URL using
+      an HTTP 302 (Found) response with a Location header.
+    acceptance_criteria: >
+      GET /{code} for an active code returns HTTP 302 with Location equal
+      to the stored original_url.
+
+  - id: REQ-SHORT-005
+    category: redirect
+    statement: >
+      The system SHALL respond with HTTP 404 (Not Found) when a GET
+      request is made for a short code that does not exist.
+    acceptance_criteria: >
+      GET /{code} for a code never issued returns HTTP 404 with a
+      structured error body.
+
+  - id: REQ-SHORT-006
+    category: redirect
+    statement: >
+      The system SHALL respond with HTTP 410 (Gone) when a GET request is
+      made for a short code whose expiration date has passed.
+    acceptance_criteria: >
+      GET /{code} for a code with expires_at in the past returns HTTP 410,
+      not 404 and not a redirect.
+
+  - id: REQ-SHORT-007
+    category: analytics
+    statement: >
+      The system SHALL increment a persistent click_count for a short code
+      each time it is successfully redirected.
+    acceptance_criteria: >
+      After N successful redirects for a code, GET /api/urls/{code}
+      reports click_count == N.
+
+  - id: REQ-SHORT-008
+    category: analytics
+    statement: >
+      The system SHALL record the timestamp of the most recent successful
+      redirect as last_accessed_at for that short code.
+    acceptance_criteria: >
+      After a redirect, GET /api/urls/{code} reports last_accessed_at
+      within the request's processing window, in ISO-8601 UTC.
+
+  - id: REQ-SHORT-009
+    category: analytics
+    statement: >
+      The system SHALL record the HTTP Referer header value of each
+      successful redirect (or null if the header is absent) as the most
+      recent referrer for that short code.
+    acceptance_criteria: >
+      A redirect made with a Referer header updates last_referrer to that
+      header's exact value; a redirect made without one sets it to null.
+
+  - id: REQ-SHORT-010
+    category: analytics
+    statement: >
+      The system SHALL expose an endpoint to retrieve analytics
+      (click_count, last_accessed_at, last_referrer, status) for a given
+      short code.
+    acceptance_criteria: >
+      GET /api/urls/{code} returns HTTP 200 with click_count,
+      last_accessed_at, last_referrer, and status fields for an existing
+      code, and HTTP 404 for a code that does not exist.
+
+  - id: REQ-SHORT-011
+    category: expiry
+    statement: >
+      The system SHALL allow an optional expires_at date-time to be
+      supplied when creating a short URL.
+    acceptance_criteria: >
+      A create request including a valid future expires_at succeeds and
+      the value is persisted and returned unchanged.
+
+  - id: REQ-SHORT-012
+    category: expiry
+    statement: >
+      If expires_at is omitted at creation, the system SHALL treat the
+      short URL as never expiring.
+    acceptance_criteria: >
+      A create request without expires_at succeeds, persists expires_at as
+      null, and the code never returns HTTP 410 due to expiry.
+
+  - id: REQ-SHORT-013
+    category: expiry
+    statement: >
+      The system SHALL reject a create request whose expires_at is not
+      strictly in the future relative to the server's current time.
+    acceptance_criteria: >
+      A create request with expires_at equal to or before the current
+      server time returns HTTP 400 with a validation error naming
+      expires_at.
+
+  - id: REQ-SHORT-014
+    category: validation
+    statement: >
+      The system SHALL reject a create request whose original_url is not
+      a syntactically valid absolute URL using the http or https scheme.
+    acceptance_criteria: >
+      A create request with a missing scheme, an unsupported scheme (e.g.
+      ftp://, javascript:), or malformed syntax returns HTTP 400 with a
+      validation error naming original_url.
+
+  - id: REQ-SHORT-015
+    category: validation
+    statement: >
+      The system SHALL reject a create request whose original_url exceeds
+      2048 characters.
+    acceptance_criteria: >
+      A create request with an original_url of exactly 2048 characters
+      succeeds; 2049 characters returns HTTP 400.
+
+  - id: REQ-SHORT-016
+    category: validation
+    statement: >
+      The system SHALL reject a create request for a URL that is already
+      registered as an active (non-expired, non-deleted) short URL, and
+      SHALL return the existing short code in the error response.
+    acceptance_criteria: >
+      Submitting the same normalized original_url twice while the first
+      mapping is active returns HTTP 409 on the second request, with
+      details.existing_short_code populated.
+
+  - id: REQ-SHORT-017
+    category: validation
+    statement: >
+      The system SHALL reject a create request whose original_url resolves
+      to a host on the malicious/blocklisted host list or targets a
+      private, loopback, or link-local IP address.
+    acceptance_criteria: >
+      A create request targeting a blocklisted domain or an address such as
+      127.0.0.1, 169.254.x.x, or 10.x.x.x returns HTTP 400 with a security
+      validation error, and no short code is created.
+
+  - id: REQ-SHORT-018
+    category: lifecycle
+    statement: >
+      The system SHALL support explicit deletion of a short URL via its
+      code; after deletion, the short code SHALL transition to the deleted
+      state and SHALL no longer redirect or accumulate analytics.
+    acceptance_criteria: >
+      DELETE /api/urls/{code} on an existing code returns HTTP 204; a
+      subsequent GET /{code} returns HTTP 404, and a subsequent
+      GET /api/urls/{code} reports status "deleted".
+
+  - id: REQ-SHORT-019
+    category: api
+    statement: >
+      Every API error response SHALL be a JSON object containing at least
+      the fields error_code, message, and details.
+    acceptance_criteria: >
+      Every non-2xx JSON response body includes non-empty error_code and
+      message string fields and a details object (possibly empty).
+
+  - id: REQ-SHORT-020
+    category: api
+    statement: >
+      Every successful create response SHALL return HTTP 201 (Created)
+      with the short_code, the fully-qualified short_url, and the
+      original_url.
+    acceptance_criteria: >
+      A successful POST /api/urls response body contains non-empty
+      short_code, short_url, and original_url fields matching the request
+      and generated code.
+
+  - id: REQ-SHORT-021
+    category: security
+    statement: >
+      The system SHALL NOT make an outbound network request to a submitted
+      original_url at creation time (no fetch, no redirect-following, no
+      DNS-resolution-based liveness check) in order to eliminate
+      server-side request forgery risk during validation.
+    acceptance_criteria: >
+      A code review / static check confirms no HTTP client call is made
+      against user-supplied original_url values during request validation.
+
+  - id: REQ-SHORT-022
+    category: security
+    statement: >
+      The system SHALL generate short codes using a cryptographically
+      secure random source, not a predictable sequence (e.g. not an
+      incrementing counter encoded to base62).
+    acceptance_criteria: >
+      Short code generation uses a CSPRNG (e.g. Python's secrets module);
+      consecutively created codes show no arithmetic or positional
+      relationship.
+
+  - id: REQ-SHORT-023
+    category: performance
+    statement: >
+      The system SHALL respond to a redirect request (REQ-SHORT-004)
+      within 100 milliseconds at the 95th percentile under nominal load
+      (up to 100 requests/second).
+    acceptance_criteria: >
+      Load-test measurement of GET /{code} under 100 req/s shows p95
+      latency <= 100ms.
+
+  - id: REQ-SHORT-024
+    category: performance
+    statement: >
+      The system SHALL respond to a create-short-URL request within 300
+      milliseconds at the 95th percentile under nominal load (up to 50
+      requests/second).
+    acceptance_criteria: >
+      Load-test measurement of POST /api/urls under 50 req/s shows p95
+      latency <= 300ms.
+
+  - id: REQ-SHORT-025
+    category: rate_limiting
+    statement: >
+      The system SHALL limit short-URL creation requests to 30 requests
+      per minute per client IP address, returning HTTP 429 (Too Many
+      Requests) with a Retry-After header when the limit is exceeded.
+    acceptance_criteria: >
+      The 31st POST /api/urls request within 60 seconds from the same
+      client IP returns HTTP 429 with a Retry-After header.
+
+  - id: REQ-SHORT-026
+    category: rate_limiting
+    statement: >
+      The system SHALL limit redirect requests to 300 requests per minute
+      per client IP address per short code, returning HTTP 429 when
+      exceeded, to mitigate click-count inflation abuse.
+    acceptance_criteria: >
+      The 301st GET /{code} request within 60 seconds from the same client
+      IP for the same code returns HTTP 429 instead of redirecting or
+      incrementing click_count.
+
+# ---------------------------------------------------------------------------
+# Concrete, mechanical validation rules referenced by the requirements
+# above. Kept separate from `requirements` because these describe *how* to
+# check inputs, not standalone testable behaviors of the system.
+# ---------------------------------------------------------------------------
+validation_rules:
+  - id: VR-01
+    applies_to: [REQ-SHORT-014, REQ-SHORT-015]
+    rule: >
+      original_url must match ^https?://[^\s]+$, be a well-formed absolute
+      URL, and be no more than 2048 characters long.
+  - id: VR-02
+    applies_to: [REQ-SHORT-011, REQ-SHORT-013]
+    rule: >
+      expires_at, if present, must be a valid ISO-8601 date-time and
+      strictly greater than the server's current UTC time at the moment of
+      the request.
+  - id: VR-03
+    applies_to: [REQ-SHORT-017]
+    rule: >
+      The host component of original_url must not appear on the static
+      malicious-host blocklist, and must not resolve, by literal IP
+      notation in the URL itself, to a private (RFC 1918), loopback
+      (127.0.0.0/8), or link-local (169.254.0.0/16) address.
+  - id: VR-04
+    applies_to: [REQ-SHORT-016]
+    rule: >
+      Duplicate detection compares original_url after normalization
+      (scheme+host lowercased, default ports stripped, trailing slash on
+      bare-path URLs ignored) against active (non-expired, non-deleted)
+      records only.
+  - id: VR-05
+    applies_to: [REQ-SHORT-005]
+    rule: >
+      A short code path parameter that does not match
+      ^[A-Za-z0-9]{6,8}$ is treated identically to a well-formed but
+      nonexistent code (HTTP 404), never HTTP 400, so that code format is
+      not distinguishable from code existence to an external caller.
+
+# ---------------------------------------------------------------------------
+# Domain/business policies that shape behavior but are not, by themselves,
+# single-endpoint testable statements the way `requirements` are.
+# ---------------------------------------------------------------------------
+business_rules:
+  - id: BR-01
+    rule: >
+      A short code, once assigned to a URL, is never reassigned to a
+      different URL, even after its original mapping expires or is
+      deleted.
+  - id: BR-02
+    rule: >
+      Only one active mapping may exist per normalized original_url at a
+      time; resubmitting an already-shortened active URL is a conflict on
+      the existing resource, not a request for a new one.
+  - id: BR-03
+    rule: >
+      Deletion is a soft state transition to "deleted"; records are
+      retained for historical analytics and audit, not physically purged
+      from storage.
+  - id: BR-04
+    rule: >
+      Expiry and deletion are independent lifecycle transitions: active to
+      expired happens automatically based on expires_at, while active or
+      expired to deleted only happens via an explicit DELETE call.
+  - id: BR-05
+    rule: >
+      Click analytics accumulate only while a code is active; no
+      click_count, last_accessed_at, or referrer updates occur once a code
+      is expired or deleted, even if a request is received.
+
+# ---------------------------------------------------------------------------
+# Non-functional/technical/business constraints on the solution space.
+# These bound *how* the system may be built, distinct from what it must do.
+# ---------------------------------------------------------------------------
+constraints:
+  - id: CON-01
+    constraint: >
+      Implementation SHALL use the project's fixed stack: Python 3 +
+      FastAPI + SQLAlchemy + SQLite (per CLAUDE.md), not an alternative
+      language or framework.
+  - id: CON-02
+    constraint: >
+      The malicious-host check (VR-03) SHALL use a local, static blocklist
+      only; no synchronous third-party reputation/threat-intelligence API
+      call is permitted during request handling, to preserve the
+      no-outbound-request security requirement (REQ-SHORT-021) and
+      performance targets (REQ-SHORT-023/024).
+  - id: CON-03
+    constraint: >
+      A single-instance, single-process deployment is assumed; uniqueness
+      checks and rate limiting rely on one shared SQLite database rather
+      than distributed coordination.
+  - id: CON-04
+    constraint: >
+      No authentication or authorization system is in scope; all endpoints
+      are unauthenticated and unauthorized access control is not a
+      requirement of this feature.
+
+# ---------------------------------------------------------------------------
+# Assumptions made where the original feature request was ambiguous.
+# Per spec-writer.yaml instructions, these are recorded explicitly rather
+# than silently decided.
+# ---------------------------------------------------------------------------
+assumptions:
+  - "AS-01: 'Malicious links' detection means a static blocklist/heuristic check (VR-03); no real-time threat-intelligence integration is implied by the PM's request."
+  - "AS-02: 'Duplicate' means the same normalized original_url already has an active short code (BR-02); it does not refer to duplicate short codes, which are prevented structurally (REQ-SHORT-003)."
+  - "AS-03: Analytics require only the most recent referrer and a cumulative click count, not a full per-click access log; the PM's request did not specify log-level granularity."
+  - "AS-04: Clients are trusted to supply accurate Referer headers; no anti-spoofing verification is required beyond recording the header value as received."
+  - "AS-05: 'Expiration date' is implemented as a date-time (not a calendar date only), to allow precise, testable expiry boundaries."
+  - "AS-06: The assignment's required URL-lifecycle diagram (active -> expired -> deleted) implies an explicit deletion capability (REQ-SHORT-018) even though the PM's feature request did not explicitly ask for a delete endpoint; this is an assumption-driven addition, not a PM-stated requirement."
+  - "AS-07: Rate limits (REQ-SHORT-025/026) are assumed reasonable defaults for a small-scale service; the PM did not specify concrete thresholds, so these are illustrative and tunable, not contractually fixed."
+
+# ---------------------------------------------------------------------------
+# Gherkin acceptance scenarios. Each scenario cites the requirement ID(s)
+# it validates, for direct use by prompts/test-generator.yaml (Part 4).
+# Covers happy path, error cases, and edge cases as required.
+# ---------------------------------------------------------------------------
+gherkin_scenarios:
+  - id: SCN-01
+    title: Successfully shorten a valid URL
+    type: happy_path
+    requirement_ids: [REQ-SHORT-001, REQ-SHORT-002, REQ-SHORT-020]
+    given: a client has a valid URL "https://example.com/very/long/article/path"
+    when: the client submits it to POST /api/urls
+    then: >
+      the response is HTTP 201 with a short_code matching
+      ^[A-Za-z0-9]{6,8}$, a short_url containing that code, and
+      original_url equal to the submitted URL.
+
+  - id: SCN-02
+    title: Redirect to the original URL and record analytics
+    type: happy_path
+    requirement_ids: [REQ-SHORT-004, REQ-SHORT-007, REQ-SHORT-008, REQ-SHORT-009]
+    given: an active short code "abc123" mapped to "https://example.com/page"
+    when: a client sends GET /abc123 with header Referer set to "https://social.example/feed"
+    then: >
+      the response is HTTP 302 with Location "https://example.com/page",
+      and a subsequent GET /api/urls/abc123 shows click_count incremented
+      by 1, last_accessed_at updated, and last_referrer equal to
+      "https://social.example/feed".
+
+  - id: SCN-03
+    title: Reject an invalid URL format
+    type: error_case
+    requirement_ids: [REQ-SHORT-014]
+    given: a client has the malformed input "not-a-valid-url"
+    when: the client submits it to POST /api/urls
+    then: >
+      the response is HTTP 400 with error_code "VALIDATION_ERROR" and
+      details identifying the original_url field.
+
+  - id: SCN-04
+    title: Reject a duplicate submission of an already-shortened active URL
+    type: error_case
+    requirement_ids: [REQ-SHORT-016]
+    given: the URL "https://example.com/page" was already shortened to code "xyz789" and is still active
+    when: a client submits "https://example.com/page" again to POST /api/urls
+    then: >
+      the response is HTTP 409 with error_code "DUPLICATE_URL" and
+      details.existing_short_code equal to "xyz789".
+
+  - id: SCN-05
+    title: Reject a URL pointing to a blocklisted or private host
+    type: error_case
+    requirement_ids: [REQ-SHORT-017]
+    given: a client has the URL "http://127.0.0.1/admin"
+    when: the client submits it to POST /api/urls
+    then: >
+      the response is HTTP 400 with error_code "MALICIOUS_URL_REJECTED" and
+      no short code is created.
+
+  - id: SCN-06
+    title: Redirect for a nonexistent short code returns 404
+    type: error_case
+    requirement_ids: [REQ-SHORT-005]
+    given: no short code "zzzzzz" has ever been issued
+    when: a client sends GET /zzzzzz
+    then: the response is HTTP 404 with error_code "SHORT_CODE_NOT_FOUND".
+
+  - id: SCN-07
+    title: Redirect for an expired short code returns 410 Gone
+    type: edge_case
+    requirement_ids: [REQ-SHORT-006, REQ-SHORT-011]
+    given: an active short code "old111" with expires_at 1 hour in the past
+    when: a client sends GET /old111
+    then: >
+      the response is HTTP 410 with error_code "SHORT_CODE_EXPIRED", and no
+      redirect occurs.
+
+  - id: SCN-08
+    title: Reject an expiry date that is not strictly in the future
+    type: edge_case
+    requirement_ids: [REQ-SHORT-013]
+    given: a client sets expires_at equal to the current server timestamp
+    when: the client submits a create request with that expires_at
+    then: >
+      the response is HTTP 400 with error_code "VALIDATION_ERROR" naming
+      expires_at.
+
+  - id: SCN-09
+    title: Deleted short code no longer redirects
+    type: edge_case
+    requirement_ids: [REQ-SHORT-018]
+    given: an active short code "del000" mapped to "https://example.com/x"
+    when: a client sends DELETE /api/urls/del000, then GET /del000
+    then: >
+      the DELETE returns HTTP 204, and the subsequent GET returns HTTP 404
+      with error_code "SHORT_CODE_NOT_FOUND".
+
+  - id: SCN-10
+    title: Creation is rate-limited per client IP
+    type: edge_case
+    requirement_ids: [REQ-SHORT-025]
+    given: a client has already made 30 POST /api/urls requests within the last 60 seconds
+    when: the same client makes a 31st POST /api/urls request within that window
+    then: >
+      the response is HTTP 429 with a Retry-After header and error_code
+      "RATE_LIMIT_EXCEEDED".
+
+  - id: SCN-11
+    title: Retrieve analytics for an existing short code
+    type: happy_path
+    requirement_ids: [REQ-SHORT-010]
+    given: an active short code "abc123" that has been redirected through twice
+    when: a client sends GET /api/urls/abc123
+    then: >
+      the response is HTTP 200 with click_count equal to 2, a populated
+      last_accessed_at, and status "active".
+
+  - id: SCN-12
+    title: A short URL created without expires_at never expires
+    type: edge_case
+    requirement_ids: [REQ-SHORT-012]
+    given: a short code "noexp01" was created without an expires_at value
+    when: a client sends GET /noexp01 long after creation
+    then: >
+      the response is HTTP 302 redirecting normally, and
+      GET /api/urls/noexp01 reports expires_at as null and status "active".
+
+  - id: SCN-13
+    title: URL length boundary is enforced at exactly 2048 characters
+    type: edge_case
+    requirement_ids: [REQ-SHORT-015]
+    given: a client has an original_url of exactly 2048 characters
+    when: the client submits it, and separately submits a 2049-character original_url
+    then: >
+      the 2048-character request succeeds with HTTP 201, while the
+      2049-character request is rejected with HTTP 400 and error_code
+      "VALIDATION_ERROR".
+
+# ---------------------------------------------------------------------------
+# OpenAPI-style contract. Each endpoint entry is self-contained (request +
+# per-status-code response schema + example) rather than using $ref, to
+# keep this specification readable without an external OpenAPI toolchain.
+# ---------------------------------------------------------------------------
+api_contract:
+  - method: POST
+    path: /api/urls
+    summary: Create a new short URL
+    requirement_ids: [REQ-SHORT-001, REQ-SHORT-011, REQ-SHORT-020]
+    request:
+      content_type: application/json
+      schema:
+        type: object
+        required: [original_url]
+        properties:
+          original_url: { type: string, format: uri, maxLength: 2048 }
+          expires_at: { type: string, format: date-time, nullable: true }
+      example:
+        original_url: "https://example.com/very/long/article/path"
+        expires_at: "2026-12-31T23:59:59Z"
+    responses:
+      "201":
+        description: Short URL created
+        schema:
+          type: object
+          required: [short_code, short_url, original_url, expires_at, created_at]
+          properties:
+            short_code: { type: string }
+            short_url: { type: string, format: uri }
+            original_url: { type: string, format: uri }
+            expires_at: { type: string, format: date-time, nullable: true }
+            created_at: { type: string, format: date-time }
+        example:
+          short_code: "aB3xQ9"
+          short_url: "https://short.ly/aB3xQ9"
+          original_url: "https://example.com/very/long/article/path"
+          expires_at: "2026-12-31T23:59:59Z"
+          created_at: "2026-07-26T10:00:00Z"
+      "400":
+        description: Validation error (invalid URL, oversized URL, invalid expires_at, or malicious URL)
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "VALIDATION_ERROR"
+          message: "original_url is not a valid http/https URL"
+          details: { field: "original_url" }
+      "409":
+        description: Duplicate active URL
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "DUPLICATE_URL"
+          message: "This URL has already been shortened"
+          details: { existing_short_code: "xyz789" }
+      "429":
+        description: Rate limit exceeded
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "RATE_LIMIT_EXCEEDED"
+          message: "Too many creation requests, try again later"
+          details: { retry_after_seconds: 42 }
+
+  - method: GET
+    path: /{code}
+    summary: Redirect to the original URL for an active short code
+    requirement_ids: [REQ-SHORT-004, REQ-SHORT-005, REQ-SHORT-006, REQ-SHORT-007, REQ-SHORT-008, REQ-SHORT-009]
+    request:
+      content_type: none
+      schema:
+        type: object
+        properties:
+          code: { type: string, in: path }
+    responses:
+      "302":
+        description: Redirect to original URL
+        schema:
+          type: object
+          properties:
+            Location: { type: string, format: uri, in: header }
+        example:
+          headers: { Location: "https://example.com/page" }
+      "404":
+        description: Short code does not exist (or is malformed)
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "SHORT_CODE_NOT_FOUND"
+          message: "No such short code"
+          details: {}
+      "410":
+        description: Short code has expired
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "SHORT_CODE_EXPIRED"
+          message: "This short URL has expired"
+          details: { expired_at: "2026-07-01T00:00:00Z" }
+      "429":
+        description: Rate limit exceeded
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "RATE_LIMIT_EXCEEDED"
+          message: "Too many requests for this short code"
+          details: { retry_after_seconds: 10 }
+
+  - method: GET
+    path: /api/urls/{code}
+    summary: Retrieve metadata and analytics for a short code
+    requirement_ids: [REQ-SHORT-010]
+    request:
+      content_type: none
+      schema:
+        type: object
+        properties:
+          code: { type: string, in: path }
+    responses:
+      "200":
+        description: Metadata and analytics for the code
+        schema:
+          type: object
+          required: [short_code, original_url, status, click_count, last_accessed_at, last_referrer, expires_at, created_at]
+          properties:
+            short_code: { type: string }
+            original_url: { type: string, format: uri }
+            status: { type: string, enum: [active, expired, deleted] }
+            click_count: { type: integer, minimum: 0 }
+            last_accessed_at: { type: string, format: date-time, nullable: true }
+            last_referrer: { type: string, nullable: true }
+            expires_at: { type: string, format: date-time, nullable: true }
+            created_at: { type: string, format: date-time }
+        example:
+          short_code: "aB3xQ9"
+          original_url: "https://example.com/very/long/article/path"
+          status: "active"
+          click_count: 12
+          last_accessed_at: "2026-07-26T09:45:00Z"
+          last_referrer: "https://social.example/feed"
+          expires_at: "2026-12-31T23:59:59Z"
+          created_at: "2026-07-20T10:00:00Z"
+      "404":
+        description: Short code does not exist
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "SHORT_CODE_NOT_FOUND"
+          message: "No such short code"
+          details: {}
+
+  - method: DELETE
+    path: /api/urls/{code}
+    summary: Delete a short URL (transitions it to the deleted state)
+    requirement_ids: [REQ-SHORT-018]
+    request:
+      content_type: none
+      schema:
+        type: object
+        properties:
+          code: { type: string, in: path }
+    responses:
+      "204":
+        description: Deleted successfully, no content returned
+        schema: { type: "null" }
+        example: null
+      "404":
+        description: Short code does not exist
+        schema: { "$ref_style": "ErrorResponse (see components below)" }
+        example:
+          error_code: "SHORT_CODE_NOT_FOUND"
+          message: "No such short code"
+          details: {}
+
+# ---------------------------------------------------------------------------
+# Shared error response shape referenced informally (via "$ref_style"
+# labels above) by every endpoint, satisfying REQ-SHORT-019. Written out
+# once here rather than duplicated verbatim in every response.
+# ---------------------------------------------------------------------------
+error_response_schema:
+  type: object
+  required: [error_code, message, details]
+  properties:
+    error_code: { type: string }
+    message: { type: string }
+    details: { type: object }
+
+# ---------------------------------------------------------------------------
+# Non-functional requirements, grouped as required. Each entry embeds the
+# REQ-SHORT id it restates in prose, keeping this section both
+# human-readable and traceable back to `requirements` above.
+# ---------------------------------------------------------------------------
+non_functional_requirements:
+  performance:
+    - "REQ-SHORT-023: Redirects SHALL respond within 100ms at p95 under up to 100 req/s."
+    - "REQ-SHORT-024: URL creation SHALL respond within 300ms at p95 under up to 50 req/s."
+    - "The SQLite database SHALL use an index on short_code to guarantee O(1)-class lookup for redirects."
+  security:
+    - "REQ-SHORT-021: No outbound request SHALL be made to a submitted URL during validation (SSRF prevention)."
+    - "REQ-SHORT-022: Short codes SHALL be generated with a cryptographically secure random source."
+    - "REQ-SHORT-017: Requests targeting private/loopback/link-local addresses or blocklisted hosts SHALL be rejected."
+    - "All error responses SHALL avoid leaking internal implementation details (stack traces, file paths, SQL) in the message or details fields."
+    - "Redirect responses SHALL only ever redirect to the exact original_url stored at creation time, never to a client-influenced value not persisted through the create endpoint, to prevent open-redirect abuse."
+  rate_limiting:
+    - "REQ-SHORT-025: Short-URL creation SHALL be limited to 30 requests/minute per client IP, returning HTTP 429 with Retry-After when exceeded."
+    - "REQ-SHORT-026: Redirects SHALL be limited to 300 requests/minute per client IP per short code, returning HTTP 429 when exceeded."

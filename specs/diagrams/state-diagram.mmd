@@ -1,0 +1,28 @@
+%% State Diagram: Short URL Lifecycle (active -> expired -> deleted)
+%% Models every state transition implied by specs/url-shortener.yaml,
+%% including the self-transitions that represent normal redirect traffic.
+stateDiagram-v2
+    [*] --> Active : POST /api/urls succeeds (REQ-SHORT-001)
+
+    Active --> Active : GET /code succeeds, increments click_count, updates last_accessed_at and last_referrer (REQ-SHORT-004/007/008/009)
+
+    Active --> Expired : expires_at reached, automatic and time-based (REQ-SHORT-006, BR-04)
+
+    Active --> Deleted : DELETE /api/urls/code (REQ-SHORT-018)
+
+    Expired --> Expired : GET /code returns 410 Gone, no analytics update (REQ-SHORT-006, BR-05)
+
+    Expired --> Deleted : DELETE /api/urls/code (REQ-SHORT-018, BR-04)
+
+    Deleted --> [*]
+
+    note right of Expired
+        Expiry is automatic and time-based.
+        It does not delete the record (BR-04).
+    end note
+
+    note right of Deleted
+        Deletion is a soft, terminal state.
+        Record is retained for audit (BR-03)
+        and never redirects again (REQ-SHORT-018).
+    end note
